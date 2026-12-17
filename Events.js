@@ -15,10 +15,10 @@ function url(value, pattern) {
   return pattern.test(text) ? text : ""
 }
 
-var ERROR_CODES = ["", "no-account", "auth", "network"]
+var ERROR_CODES = ["", "setup", "no-account", "auth", "network"]
 
 function emptyCache() {
-  return { updated: 0, error: "", errorCode: "", events: [], days: {} }
+  return { updated: 0, error: "", errorCode: "", account: "", events: [], days: {} }
 }
 
 function str(value, limit) {
@@ -67,7 +67,8 @@ function parseCache(text) {
   }
 
   var code = ERROR_CODES.indexOf(raw.errorCode) >= 0 ? raw.errorCode : (str(raw.error, 200) !== "" ? "network" : "")
-  return { updated: num(raw.updated), error: str(raw.error, 200), errorCode: code, events: events, days: days }
+  return { updated: num(raw.updated), error: str(raw.error, 200), errorCode: code, account: str(raw.account, 200),
+    events: events, days: days }
 }
 
 // All-day first, then by start time.

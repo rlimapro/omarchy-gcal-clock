@@ -36,7 +36,17 @@
   "events.offline": "Sem conexão com o Google Agenda",
   "connect.title": "Conecte seu Google Agenda",
   "connect.expiredTitle": "Seu login do Google expirou",
-  "connect.body": "Entre com sua conta Google no GNOME Online Accounts. Seus eventos aparecem aqui logo em seguida.",
+  "connect.body": "Uma configuração guiada abre no terminal: instala o que falta e conecta sua conta Google. Seus eventos aparecem aqui logo em seguida.",
   "connect.button": "Conectar conta Google",
-  "connect.signInAgain": "Entrar novamente"
+  "connect.signInAgain": "Entrar novamente",
+  "accounts.title": "Contas Google",
+  "accounts.showing": "Mostrando esta agenda",
+  "accounts.choose": "Clique para mostrar esta agenda",
+  "accounts.calendarOff": "A Agenda está desligada nesta conta",
+  "accounts.unlink": "Desvincular",
+  "accounts.confirmUnlink": "Clique para confirmar",
+  "accounts.add": "Adicionar conta",
+  "accounts.back": "Voltar à agenda",
+  "accounts.none": "Nenhuma conta Google vinculada. Adicione uma para ver seus eventos aqui.",
+  "accounts.working": "Aguarde…"
 }

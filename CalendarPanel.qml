@@ -33,6 +33,42 @@ Panel {
   property var hostWidget: null
   readonly property var barIdentity: hostWidget || root
 
+  // A small outlined text button, as in the connect state.
+  component TextButton: Rectangle {
+    id: textButton
+    property string label: ""
+    property color foreground: Commons.Color.foreground
+    property string fontFamily: Style.font.family
+    property bool danger: false
+    signal clicked()
+    readonly property color tone: danger ? Commons.Color.urgent : Commons.Color.accent
+    width: buttonLabel.implicitWidth + Style.space(24)
+    height: buttonLabel.implicitHeight + Style.space(12)
+    radius: Style.cornerRadius
+    color: buttonMouse.containsMouse ? Style.hoverFillFor(foreground, tone) : "transparent"
+    border.width: Style.spacing.hairline
+    border.color: danger ? tone : Style.normalBorderFor(foreground, tone)
+
+    Text {
+      id: buttonLabel
+      anchors.centerIn: parent
+      textFormat: Text.PlainText
+      text: textButton.label
+      color: textButton.danger ? textButton.tone
+        : (buttonMouse.containsMouse ? Style.hoverStateColor(textButton.foreground, textButton.tone) : textButton.foreground)
+      font.family: textButton.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+
+    MouseArea {
+      id: buttonMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: textButton.clicked()
+    }
+  }
+
   // ---- Today. The wall clock keeps this honest across midnight so the
   //      highlight rolls over without the panel being reopened.
   property date today: new Date()
@@ -136,9 +172,10 @@ Panel {
     if (!syncProcess.running) syncProcess.running = true
   }
 
-  // No account linked yet, or Google wants a fresh sign-in: the agenda
-  // offers the GNOME Online Accounts window, and syncs as soon as it closes.
-  readonly property bool needsAccount: calendarData.errorCode === "no-account" || calendarData.errorCode === "auth"
+  // Not set up yet (just added from the marketplace), no account linked, or
+  // Google wants a fresh sign-in: the agenda offers one clear way in.
+  readonly property bool needsAccount: calendarData.errorCode === "setup"
+    || calendarData.errorCode === "no-account" || calendarData.errorCode === "auth"
 
   Process {
     id: accountsWindow
@@ -151,9 +188,91 @@ Panel {
     command: [syncProcess.command[0], "--force", "--no-alerts"]
   }
 
+  // The guided setup, in a floating terminal: it installs what is missing
+  // (pacman lists the packages and asks first), opens the sign-in window,
+  // waits for the account and runs the first sync.
+  Process {
+    id: setupTerminal
+    command: ["omarchy-launch-floating-terminal-with-presentation",
+      Qt.resolvedUrl("setup").toString().replace(/^file:\/\//, "")]
+  }
+
   function connectAccount() {
-    if (!accountsWindow.running) accountsWindow.running = true
+    // An expired sign-in only needs the accounts window; anything else runs setup.
+    if (calendarData.errorCode === "auth") {
+      if (!accountsWindow.running) accountsWindow.running = true
+    } else if (!setupTerminal.running) {
+      setupTerminal.running = true
+    }
     root.close()
+  }
+
+  // ---- Google accounts: which one the calendar shows, switch to another,
+  //      unlink one (removes it from GNOME Online Accounts), or add one.
+  property bool accountsOpen: false
+  property var accountList: []
+  property bool accountsLoaded: false
+  property string pendingUnlink: ""
+  readonly property bool accountBusy: accountAction.running
+
+  Process {
+    id: accountLister
+    command: [syncProcess.command[0], "--list-accounts"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var list = []
+        try { list = JSON.parse(this.text) } catch (e) {}
+        root.accountList = Array.isArray(list) ? list.slice(0, 20) : []
+        root.accountsLoaded = true
+      }
+    }
+  }
+
+  Process {
+    id: accountAction
+    onExited: root.listAccounts()
+  }
+
+  Process {
+    id: addAccountWindow
+    command: ["gnome-online-accounts-gtk"]
+    onExited: root.listAccounts()
+  }
+
+  function listAccounts() {
+    if (!accountLister.running) accountLister.running = true
+  }
+
+  function toggleAccounts() {
+    root.accountsOpen = !root.accountsOpen
+    root.pendingUnlink = ""
+    if (root.accountsOpen) root.listAccounts()
+  }
+
+  function runAccountAction(flag, id) {
+    if (accountAction.running) return
+    accountAction.command = [syncProcess.command[0], flag, id]
+    accountAction.running = true
+  }
+
+  function useAccount(account) {
+    if (account.current || !account.calendar) return
+    root.pendingUnlink = ""
+    root.runAccountAction("--use-account", account.id)
+  }
+
+  // Two clicks: the first arms the button, the second unlinks.
+  function unlinkAccount(account) {
+    if (root.pendingUnlink !== account.id) {
+      root.pendingUnlink = account.id
+      return
+    }
+    root.pendingUnlink = ""
+    root.runAccountAction("--remove-account", account.id)
+  }
+
+  function addAccount() {
+    if (!addAccountWindow.running) addAccountWindow.running = true
   }
 
   function selectDay(key) {
@@ -244,6 +363,8 @@ Panel {
   }
 
   function refresh() {
+    root.accountsOpen = false
+    root.pendingUnlink = ""
     root.today = new Date()
     root.goToToday()
     root.requestSync()
@@ -1026,7 +1147,7 @@ Panel {
         // ---- Not connected: one clear way in, instead of an empty list.
         Column {
           id: connectState
-          visible: root.needsAccount
+          visible: root.needsAccount && !root.accountsOpen
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
@@ -1101,7 +1222,7 @@ Panel {
 
         Flickable {
           id: agendaScroll
-          visible: !root.needsAccount
+          visible: !root.needsAccount && !root.accountsOpen
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.top: agendaHeader.bottom
@@ -1394,22 +1515,200 @@ Panel {
           }
         }
 
-        // Sync status, quietly, at the foot of the column.
-        Text {
+        // ---- Accounts view, in place of the agenda.
+        Column {
+          id: accountsView
+          visible: root.accountsOpen
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: agendaHeader.bottom
+          anchors.topMargin: Style.space(14)
+          spacing: Style.space(6)
+
+          Text {
+            textFormat: Text.PlainText
+            text: strings.t("accounts.title").toUpperCase()
+            color: Qt.darker(root.contentForeground, 1.6)
+            font.family: root.contentFontFamily
+            font.pixelSize: Style.font.caption
+            font.letterSpacing: 1
+            font.bold: true
+          }
+
+          Repeater {
+            model: root.accountList
+
+            delegate: Rectangle {
+              id: accountRow
+              required property var modelData
+              readonly property bool usable: !modelData.current && modelData.calendar && !root.accountBusy
+              width: accountsView.width
+              height: accountText.implicitHeight + Style.space(16)
+              radius: Style.cornerRadius
+              color: accountMouse.containsMouse && usable
+                ? Style.hoverFillFor(root.contentForeground, Commons.Color.accent) : "transparent"
+              border.width: modelData.current ? Style.spacing.hairline : 0
+              border.color: Commons.Color.accent
+
+              MouseArea {
+                id: accountMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: accountRow.usable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: root.useAccount(accountRow.modelData)
+              }
+
+              Text {
+                id: accountCheck
+                anchors.left: parent.left
+                anchors.leftMargin: Style.space(10)
+                anchors.verticalCenter: parent.verticalCenter
+                width: Style.space(18)
+                textFormat: Text.PlainText
+                text: accountRow.modelData.current ? "󰄬" : ""
+                color: Commons.Color.accent
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.body
+              }
+
+              Column {
+                id: accountText
+                anchors.left: accountCheck.right
+                anchors.right: unlinkButton.left
+                anchors.rightMargin: Style.space(8)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(2)
+
+                Text {
+                  width: parent.width
+                  elide: Text.ElideMiddle
+                  textFormat: Text.PlainText
+                  text: accountRow.modelData.email
+                  color: root.contentForeground
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.body
+                }
+
+                Text {
+                  width: parent.width
+                  elide: Text.ElideRight
+                  textFormat: Text.PlainText
+                  text: accountRow.modelData.current ? strings.t("accounts.showing")
+                    : (accountRow.modelData.calendar ? strings.t("accounts.choose") : strings.t("accounts.calendarOff"))
+                  color: Qt.darker(root.contentForeground, 1.6)
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.caption
+                }
+              }
+
+              TextButton {
+                id: unlinkButton
+                anchors.right: parent.right
+                anchors.rightMargin: Style.space(8)
+                anchors.verticalCenter: parent.verticalCenter
+                enabled: !root.accountBusy
+                opacity: enabled ? 1 : 0.5
+                danger: root.pendingUnlink === accountRow.modelData.id
+                label: danger ? strings.t("accounts.confirmUnlink") : strings.t("accounts.unlink")
+                foreground: root.contentForeground
+                fontFamily: root.contentFontFamily
+                onClicked: root.unlinkAccount(accountRow.modelData)
+              }
+            }
+          }
+
+          Text {
+            visible: root.accountsLoaded && root.accountList.length === 0
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: strings.t("accounts.none")
+            color: Qt.darker(root.contentForeground, 1.6)
+            font.family: root.contentFontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Item { width: 1; height: Style.space(6) }
+
+          Row {
+            spacing: Style.space(8)
+
+            TextButton {
+              label: strings.t("accounts.add")
+              foreground: root.contentForeground
+              fontFamily: root.contentFontFamily
+              onClicked: root.addAccount()
+            }
+
+            TextButton {
+              label: strings.t("accounts.back")
+              foreground: root.contentForeground
+              fontFamily: root.contentFontFamily
+              onClicked: root.toggleAccounts()
+            }
+          }
+
+          Text {
+            visible: root.accountBusy
+            textFormat: Text.PlainText
+            text: strings.t("accounts.working")
+            color: Qt.darker(root.contentForeground, 1.6)
+            font.family: root.contentFontFamily
+            font.pixelSize: Style.font.caption
+          }
+        }
+
+        // Sync status, quietly, at the foot of the column, and the account
+        // it comes from: click it to switch, add or unlink accounts.
+        Item {
           id: agendaFooter
           anchors.left: parent.left
+          anchors.right: parent.right
           anchors.bottom: parent.bottom
           anchors.bottomMargin: Style.space(2)
-          textFormat: Text.PlainText
-          visible: !root.needsAccount
-          text: root.calendarData.error !== ""
-            ? strings.t("events.offline")
-            : (root.calendarData.updated > 0
-              ? strings.t("events.updated").arg(root.timeLabel(root.calendarData.updated))
-              : strings.t("events.waiting"))
-          color: root.calendarData.error !== "" ? Commons.Color.urgent : Qt.darker(root.contentForeground, 2.0)
-          font.family: root.contentFontFamily
-          font.pixelSize: Style.font.caption
+          height: Math.max(syncStatus.implicitHeight, accountLink.implicitHeight)
+          visible: root.calendarData.errorCode !== "setup"
+
+          Text {
+            id: syncStatus
+            anchors.left: parent.left
+            anchors.right: accountLink.left
+            anchors.rightMargin: Style.space(12)
+            anchors.verticalCenter: parent.verticalCenter
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            visible: !root.needsAccount
+            text: root.calendarData.error !== ""
+              ? strings.t("events.offline")
+              : (root.calendarData.updated > 0
+                ? strings.t("events.updated").arg(root.timeLabel(root.calendarData.updated))
+                : strings.t("events.waiting"))
+            color: root.calendarData.error !== "" ? Commons.Color.urgent : Qt.darker(root.contentForeground, 2.0)
+            font.family: root.contentFontFamily
+            font.pixelSize: Style.font.caption
+          }
+
+          Text {
+            id: accountLink
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, parent.width * 0.6)
+            elide: Text.ElideMiddle
+            textFormat: Text.PlainText
+            text: "󰀉  " + (root.calendarData.account !== "" ? root.calendarData.account : strings.t("accounts.title"))
+            color: accountLinkMouse.containsMouse || root.accountsOpen
+              ? Commons.Color.accent : Qt.darker(root.contentForeground, 1.6)
+            font.family: root.contentFontFamily
+            font.pixelSize: Style.font.caption
+
+            MouseArea {
+              id: accountLinkMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.toggleAccounts()
+            }
+          }
         }
       }
     }

@@ -14,7 +14,6 @@ ID="io.github.rlimapro.gcal-clock"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SYNC="$DIR/bin/gcal-sync"
 DEPS=(gnome-online-accounts gnome-online-accounts-gtk python-gobject)
-CLOCK_KEYS=(format formatAlt verticalFormat verticalFormatAlt birthYear lifeExpectancy weekStartDay)
 
 # ---- Language: Portuguese when Omarchy is set to it, English otherwise.
 lang=$(omarchy-language 2>/dev/null || echo "${LANG:-en}")
@@ -70,30 +69,12 @@ ask()  { gum confirm "$1" </dev/tty; }
 command -v omarchy >/dev/null || { echo "$T_NEED_OMARCHY" >&2; exit 1; }
 
 # The widget is on the bar when the layout has an entry for it.
-# Copy the clock's own settings (format, birth year…) from one widget to the
-# other. Numbers stay numbers.
-copy_clock_settings() {
-  local from=$1 to=$2 key value
-  for key in "${CLOCK_KEYS[@]}"; do
-    value=$(omarchy bar get "$from" "$key" 2>/dev/null || true)
-    [[ -n $value ]] || continue
-    if [[ $value =~ ^[0-9]+$ ]]; then
-      omarchy bar set "$to" "$key" "$value" --json >/dev/null || true
-    else
-      omarchy bar set "$to" "$key" "$value" >/dev/null || true
-    fi
-  done
-}
-
 on_bar() { omarchy plugin list --json | jq -e --arg id "$1" 'any(.[]; .id == $id and .enabled == true)' >/dev/null; }
 
 uninstall() {
   echo "$T_UNINSTALL"
-  if on_bar "$ID"; then
-    on_bar omarchy.clock || omarchy plugin enable omarchy.clock --before "$ID" >/dev/null
-    copy_clock_settings "$ID" omarchy.clock
-    omarchy plugin disable "$ID" >/dev/null
-  fi
+  # Disabling a clone of omarchy.clock puts the clock back with the same settings.
+  on_bar "$ID" && omarchy plugin disable "$ID" >/dev/null
   rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/gcal" "${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/gcal"
   say "$T_UNINSTALLED"
 }
@@ -147,24 +128,13 @@ else
   warn "$T_SYNC_FAIL" "$error"
 fi
 
-# ---- 4. The bar: take the place of Omarchy's clock, keeping its format.
+# ---- 4. The bar. The manifest marks the widget as a clone of omarchy.clock,
+#         so enabling it takes the clock's place and keeps its format, and
+#         disabling or removing it puts Omarchy's clock back.
 if on_bar "$ID"; then
-  if on_bar omarchy.clock && ask "$T_SWAP"; then
-    copy_clock_settings omarchy.clock "$ID"
-    omarchy plugin disable omarchy.clock >/dev/null
-    say "$T_SWAPPED"
-  else
-    say "$T_ON_BAR"
-  fi
-elif on_bar omarchy.clock; then
-  if ask "$T_SWAP"; then
-    omarchy plugin enable "$ID" --before omarchy.clock >/dev/null
-    copy_clock_settings omarchy.clock "$ID"
-    omarchy plugin disable omarchy.clock >/dev/null
-    say "$T_SWAPPED"
-  fi
-elif ask "$T_ENABLE"; then
-  omarchy plugin enable "$ID" --section center >/dev/null
+  say "$T_ON_BAR"
+elif ask "$(on_bar omarchy.clock && echo "$T_SWAP" || echo "$T_ENABLE")"; then
+  omarchy plugin enable "$ID" >/dev/null
   say "$T_SWAPPED"
 fi
 

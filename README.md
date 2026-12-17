@@ -16,29 +16,36 @@ The Omarchy bar clock, with your Google Calendar in its calendar popup.
 Add the plugin from the [Omarchy plugin marketplace](https://plugins.omarchy.org), or with:
 
 ```bash
-omarchy plugin add https://github.com/rlimapro/omarchy-gcal-clock.git
+omarchy plugin add https://github.com/rlimapro/omarchy-gcal-clock.git --enable
 ```
 
-Then run its guided setup from the installed copy, so it is the same revision you just added:
+It **replaces Omarchy's clock in place** (`clonedFrom: "omarchy.clock"`), keeping your clock format and its spot on the bar. Disabling or removing the plugin puts Omarchy's clock back.
+
+Then connect Google: click the clock and choose **Connect Google account**. A short guided setup opens in a terminal. It:
+
+1. installs the dependencies with pacman (shows the packages and asks before installing),
+2. opens the GNOME Online Accounts window so you can sign in to Google, and waits until you do,
+3. fetches your events once.
+
+You can also run it yourself, from the installed copy, at any time; it only does what is still missing:
 
 ```bash
 ~/.config/omarchy/plugins/io.github.rlimapro.gcal-clock/setup
 ```
-
-The guided setup:
-
-1. installs the dependencies with pacman (shows the packages and asks before installing),
-2. opens the GNOME Online Accounts window so you can sign in to Google, and waits until you do,
-3. fetches your events once,
-4. offers to replace Omarchy's clock on the bar, keeping your clock format.
-
-You can run `setup` again at any time; it only does what is still missing.
 
 ## How sign-in works
 
 There is no Google Cloud project to create and no API key to paste. The plugin signs in through **GNOME Online Accounts**, the same Google login GNOME and Fedora use. Because that app is verified by Google, it also works with **school and work Google accounts** that block unverified apps.
 
 Access is read-only: the plugin reads your calendar list and events and never changes anything in your Google account.
+
+## Switch or unlink accounts
+
+The account the calendar shows is at the foot of the agenda. Click it to see every Google account in GNOME Online Accounts:
+
+- **Click an account** to show its calendar instead (the choice is kept in `~/.local/state/omarchy/gcal/account`).
+- **Unlink** (click twice to confirm) removes the account from GNOME Online Accounts on this computer. It does not touch your Google account; to also revoke access, remove "GNOME" at [myaccount.google.com/connections](https://myaccount.google.com/connections).
+- **Add account** opens the GNOME Online Accounts window to sign in to another one.
 
 ## Dependencies
 
@@ -62,15 +69,14 @@ It only talks to `www.googleapis.com` over HTTPS. Opening the calendar also asks
 ## Remove
 
 ```bash
-~/.config/omarchy/plugins/io.github.rlimapro.gcal-clock/setup --uninstall
 omarchy plugin remove io.github.rlimapro.gcal-clock
 ```
 
-`--uninstall` puts Omarchy's clock back on the bar with your format and deletes the event cache. The Google account stays in GNOME Online Accounts: remove it there (`gnome-online-accounts-gtk`) if you no longer want it linked. The dependencies are left installed; remove them with `sudo pacman -Rs gnome-online-accounts-gtk` if nothing else uses them.
+Omarchy's clock comes back on the bar with your format. To also delete the event cache first, run `~/.config/omarchy/plugins/io.github.rlimapro.gcal-clock/setup --uninstall`. The Google account stays in GNOME Online Accounts: remove it there (`gnome-online-accounts-gtk`) if you no longer want it linked. The dependencies are left installed; remove them with `sudo pacman -Rs gnome-online-accounts-gtk` if nothing else uses them.
 
 ## Troubleshooting
 
-- **The calendar says "Connect your Google Calendar"**: no Google account with Calendar switched on was found. Click the button, or run `setup`.
+- **The calendar says "Connect your Google Calendar"**: the dependencies are missing or no Google account with Calendar switched on was found. Click the button to run the guided setup, or run `setup`.
 - **"Your Google sign-in expired"**: click **Sign in again** and re-authenticate the account in the window that opens.
 - **"Couldn't reach Google Calendar"**: you are offline or Google timed out. Your cached events stay visible and it retries every 5 minutes.
 - **Check by hand**: `~/.config/omarchy/plugins/io.github.rlimapro.gcal-clock/bin/gcal-sync --force --no-alerts` prints any error.

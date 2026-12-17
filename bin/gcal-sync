@@ -18,6 +18,9 @@ guards it). Usage:
     gcal-sync --force    sync now, then alert
     gcal-sync --no-alerts
     gcal-sync --account  print the linked Google account (exit 1 if none)
+    gcal-sync --list-accounts       the Google accounts in GNOME Online Accounts, as JSON
+    gcal-sync --use-account ID      show this account's calendar, then sync
+    gcal-sync --remove-account ID   unlink the account from GNOME Online Accounts, then sync
 """
 
 import datetime as dt
@@ -34,10 +37,19 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import gi
+# python-gobject talks to GNOME Online Accounts. Right after `omarchy plugin
+# add` it may not be installed yet: the panel then offers the guided setup.
+try:
+    import gi
 
-gi.require_version("Gio", "2.0")
-from gi.repository import Gio, GLib  # noqa: E402
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib  # noqa: E402
+    GLibError = GLib.Error
+except (ImportError, ValueError):
+    Gio = GLib = None
+
+    class GLibError(Exception):
+        pass
 
 SYNC_EVERY = 5 * 60            # seconds between Google fetches
 DEFAULT_ALERT_MINUTES = [10]   # when an event has no popup reminders
@@ -55,6 +67,7 @@ STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.join(HOME, ".l
 CACHE_FILE = os.path.join(CACHE_DIR, "events.json")
 ALERTS_FILE = os.path.join(STATE_DIR, "alerts.json")
 LOCK_FILE = os.path.join(STATE_DIR, "sync.lock")
+ACCOUNT_FILE = os.path.join(STATE_DIR, "account")
 API = "https://www.googleapis.com/calendar/v3"
 
 # Some networks hand out IPv6 that never connects; urllib, unlike curl, does not
@@ -94,25 +107,105 @@ class NoAccount(RuntimeError):
     pass
 
 
-def goa_token():
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+class MissingDeps(RuntimeError):
+    pass
+
+
+GOA = "org.gnome.OnlineAccounts"
+ACCOUNT_ID = re.compile(r"^[A-Za-z0-9_]{1,64}$")
+
+
+def goa_bus():
+    if Gio is None:
+        raise MissingDeps("python-gobject is not installed; run setup")
+    return Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+def preferred_account():
+    """The GOA account id chosen in the panel, or "" for the first one."""
+    try:
+        with open(ACCOUNT_FILE) as f:
+            value = f.read().strip()
+    except OSError:
+        return ""
+    return value if ACCOUNT_ID.match(value) else ""
+
+
+def google_accounts(bus):
+    """Google accounts in GNOME Online Accounts: (path, id, email, calendar on), oldest first."""
     objs = bus.call_sync(
-        "org.gnome.OnlineAccounts", "/org/gnome/OnlineAccounts",
+        GOA, "/org/gnome/OnlineAccounts",
         "org.freedesktop.DBus.ObjectManager", "GetManagedObjects",
         None, GLib.VariantType.new("(a{oa{sa{sv}}})"), Gio.DBusCallFlags.NONE, 10000, None,
     ).unpack()[0]
-    for path, ifaces in objs.items():
+    out = []
+    for path, ifaces in sorted(objs.items()):
         acct = ifaces.get("org.gnome.OnlineAccounts.Account")
         if not acct or acct.get("ProviderType") != "google":
             continue
-        if acct.get("CalendarDisabled") or "org.gnome.OnlineAccounts.OAuth2Based" not in ifaces:
+        if "org.gnome.OnlineAccounts.OAuth2Based" not in ifaces:
             continue
-        token = bus.call_sync(
-            "org.gnome.OnlineAccounts", path, "org.gnome.OnlineAccounts.OAuth2Based",
-            "GetAccessToken", None, GLib.VariantType.new("(si)"), Gio.DBusCallFlags.NONE, 30000, None,
-        ).unpack()[0]
-        return token, acct.get("PresentationIdentity", "")
-    raise NoAccount("no Google account with calendar enabled in GNOME Online Accounts")
+        out.append((path, acct.get("Id", ""), acct.get("PresentationIdentity", ""),
+                    not acct.get("CalendarDisabled")))
+    return out
+
+
+def current_account(accounts):
+    """The chosen account when it still has Calendar on, else the first that does."""
+    usable = [a for a in accounts if a[3]]
+    chosen = preferred_account()
+    for a in usable:
+        if a[1] == chosen:
+            return a
+    return usable[0] if usable else None
+
+
+def goa_token():
+    bus = goa_bus()
+    acct = current_account(google_accounts(bus))
+    if acct is None:
+        raise NoAccount("no Google account with calendar enabled in GNOME Online Accounts")
+    token = bus.call_sync(
+        GOA, acct[0], "org.gnome.OnlineAccounts.OAuth2Based",
+        "GetAccessToken", None, GLib.VariantType.new("(si)"), Gio.DBusCallFlags.NONE, 30000, None,
+    ).unpack()[0]
+    return token, acct[2]
+
+
+def list_accounts():
+    """For the panel: every Google account, and which one the calendar shows."""
+    accounts = google_accounts(goa_bus())
+    current = current_account(accounts)
+    return [{"id": a[1], "email": a[2], "calendar": a[3], "current": current is not None and a[1] == current[1]}
+            for a in accounts]
+
+
+def find_account(account_id):
+    bus = goa_bus()
+    for a in google_accounts(bus):
+        if a[1] == account_id:
+            return bus, a
+    raise NoAccount("no such Google account: %s" % account_id)
+
+
+def use_account(account_id):
+    _, acct = find_account(account_id)
+    if not acct[3]:
+        raise NoAccount("Calendar is switched off for %s" % acct[2])
+    os.makedirs(STATE_DIR, exist_ok=True)
+    write_text(ACCOUNT_FILE, acct[1])
+
+
+def remove_account(account_id):
+    """Unlink: removes the account from GNOME Online Accounts altogether."""
+    bus, acct = find_account(account_id)
+    bus.call_sync(GOA, acct[0], "org.gnome.OnlineAccounts.Account", "Remove",
+                  None, None, Gio.DBusCallFlags.NONE, 30000, None)
+    if preferred_account() == acct[1]:
+        try:
+            os.remove(ACCOUNT_FILE)
+        except OSError:
+            pass
 
 
 # ---- Google Calendar API ----------------------------------------------------
@@ -302,6 +395,13 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
+def write_text(path, text):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
+    with os.fdopen(fd, "w") as f:
+        f.write(text + "\n")
+    os.replace(tmp, path)
+
+
 def read_json(path, fallback):
     try:
         with open(path) as f:
@@ -312,25 +412,30 @@ def read_json(path, fallback):
 
 def error_code(exc):
     """What the panel should say: link an account, sign in again, or wait for the network."""
+    if isinstance(exc, MissingDeps):
+        return "setup"
     if isinstance(exc, NoAccount):
         return "no-account"
-    if isinstance(exc, GLib.Error):
-        # GOA itself is missing, or its token refresh was refused.
-        return "no-account" if "ServiceUnknown" in str(exc) or "NotFound" in str(exc) else "auth"
+    if isinstance(exc, GLibError):
+        # GOA itself is not installed, no account, or its token refresh was refused.
+        if "ServiceUnknown" in str(exc):
+            return "setup"
+        return "no-account" if "NotFound" in str(exc) else "auth"
     if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
         return "auth"
     return "network"
 
 
-def sync():
-    previous = read_json(CACHE_FILE, {})
+def sync(keep_previous=True):
+    # After switching accounts the old events belong to someone else: never fall back to them.
+    previous = read_json(CACHE_FILE, {}) if keep_previous else {}
     try:
         token, account = goa_token()
         calendars, events = fetch(token)
         events.sort(key=lambda ev: (ev["start"], not ev["allDay"]))
         data = {"version": 1, "updated": int(time.time() * 1000), "account": account, "error": "", "errorCode": "",
                 "calendars": calendars, "events": events, "days": day_index(events)}
-    except (urllib.error.URLError, OSError, RuntimeError, GLib.Error, ValueError) as exc:
+    except (urllib.error.URLError, OSError, RuntimeError, GLibError, ValueError) as exc:
         log("gcal-sync: %s" % exc)
         data = dict(previous) if previous.get("version") == 1 else {"version": 1, "events": [], "days": {}, "calendars": []}
         data["error"] = clean(exc, 200)
@@ -394,18 +499,41 @@ def send_alerts(data):
 
 def main():
     args = sys.argv[1:]
+    if "--list-accounts" in args:
+        try:
+            print(json.dumps(list_accounts(), ensure_ascii=False))
+        except (RuntimeError, GLibError) as exc:
+            log("gcal-sync: %s" % exc)
+            print("[]")
+        return
+    for flag, action in (("--use-account", use_account), ("--remove-account", remove_account)):
+        if flag in args:
+            i = args.index(flag)
+            account_id = args[i + 1] if i + 1 < len(args) else ""
+            if not ACCOUNT_ID.match(account_id):
+                log("gcal-sync: %s needs an account id" % flag)
+                sys.exit(2)
+            try:
+                action(account_id)
+            except (RuntimeError, GLibError, OSError) as exc:
+                log("gcal-sync: %s" % exc)
+                sys.exit(1)
+            # The calendar now belongs to another account (or none): fetch it now.
+            args = ["--force", "--no-alerts", "--switched"]
+            break
     if "--account" in args:
         # For setup: print the linked Google account, or fail if there is none.
         try:
             print(goa_token()[1])
-        except (NoAccount, GLib.Error) as exc:
+        except (RuntimeError, GLibError) as exc:
             log("gcal-sync: %s" % exc)
             sys.exit(1)
         return
     os.makedirs(STATE_DIR, exist_ok=True)
     lock = open(LOCK_FILE, "w")
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A switch waits for a running sync; a routine run just skips this minute.
+        fcntl.flock(lock, fcntl.LOCK_EX if "--switched" in args else fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return  # another run is already syncing
     alerts = "--no-alerts" not in args
@@ -416,7 +544,7 @@ def main():
         send_alerts(cache)
     last = max(cache.get("updated", 0), cache.get("failed", 0)) / 1000
     if "--force" in args or time.time() - last >= SYNC_EVERY - 5 or cache.get("version") != 1:
-        cache = sync()
+        cache = sync(keep_previous="--switched" not in args)
         if alerts:
             send_alerts(cache)
 

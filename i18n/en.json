@@ -36,7 +36,17 @@
   "events.offline": "Couldn't reach Google Calendar",
   "connect.title": "Connect your Google Calendar",
   "connect.expiredTitle": "Your Google sign-in expired",
-  "connect.body": "Sign in with your Google account in GNOME Online Accounts. Your events show up here a moment later.",
+  "connect.body": "A short guided setup opens in a terminal: it installs what's missing and signs you in to Google. Your events show up here right after.",
   "connect.button": "Connect Google account",
-  "connect.signInAgain": "Sign in again"
+  "connect.signInAgain": "Sign in again",
+  "accounts.title": "Google accounts",
+  "accounts.showing": "Showing this calendar",
+  "accounts.choose": "Click to show this calendar",
+  "accounts.calendarOff": "Calendar is switched off for this account",
+  "accounts.unlink": "Unlink",
+  "accounts.confirmUnlink": "Click to confirm",
+  "accounts.add": "Add account",
+  "accounts.back": "Back to agenda",
+  "accounts.none": "No Google account linked yet. Add one to see your events here.",
+  "accounts.working": "Working…"
 }
