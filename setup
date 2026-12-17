@@ -108,9 +108,8 @@ missing=()
 for pkg in "${DEPS[@]}"; do pacman -Qq "$pkg" &>/dev/null || missing+=("$pkg"); done
 if (( ${#missing[@]} )); then
   printf "$T_DEPS\n" "${missing[*]}"
-  sudo pacman -S --needed --noconfirm "${missing[@]}" </dev/tty
-  # The accounts daemon starts on demand; a fresh install needs a nudge.
-  systemctl --user daemon-reload 2>/dev/null || true
+  # pacman shows what it will install and asks before doing it.
+  sudo pacman -S --needed "${missing[@]}" </dev/tty
 fi
 say "$T_DEPS_OK"
 

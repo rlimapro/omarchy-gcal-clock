@@ -13,22 +13,21 @@ The Omarchy bar clock, with your Google Calendar in its calendar popup.
 
 ## Install
 
-One line: it adds the plugin and walks you through the rest in the terminal.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/rlimapro/omarchy-gcal-clock/main/install.sh | bash
-```
-
-Or step by step:
+Add the plugin from the [Omarchy plugin marketplace](https://plugins.omarchy.org), or with:
 
 ```bash
 omarchy plugin add https://github.com/rlimapro/omarchy-gcal-clock.git
+```
+
+Then run its guided setup from the installed copy, so it is the same revision you just added:
+
+```bash
 ~/.config/omarchy/plugins/io.github.rlimapro.gcal-clock/setup
 ```
 
 The guided setup:
 
-1. installs the dependencies with pacman (asks for your password),
+1. installs the dependencies with pacman (shows the packages and asks before installing),
 2. opens the GNOME Online Accounts window so you can sign in to Google, and waits until you do,
 3. fetches your events once,
 4. offers to replace Omarchy's clock on the bar, keeping your clock format.

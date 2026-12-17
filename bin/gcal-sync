@@ -117,10 +117,23 @@ def goa_token():
 
 # ---- Google Calendar API ----------------------------------------------------
 
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """The bearer token must never leave the Calendar API origin, so any
+    redirect is refused (urllib then raises an HTTPError for the 3xx)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_opener = urllib.request.build_opener(NoRedirects)
+
+
 def api_get(token, path, params):
     url = API + path + "?" + urllib.parse.urlencode(params)
+    if not url.startswith(API + "/"):
+        raise RuntimeError("refusing a request outside the Calendar API")
     req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
-    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+    with _opener.open(req, timeout=HTTP_TIMEOUT) as resp:
         body = resp.read(MAX_RESPONSE + 1)
     if len(body) > MAX_RESPONSE:
         raise RuntimeError("response too large")

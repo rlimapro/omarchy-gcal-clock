@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.rlimapro.gcal-clock",
   "name": "Google Calendar Clock",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "rlimapro",
   "description": "The Omarchy clock with your Google Calendar: event dots on the month, the day's agenda beside it with one-click Meet links, and alerts before events start. Signs in through GNOME Online Accounts.",
   "kinds": [
