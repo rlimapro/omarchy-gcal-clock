@@ -8,7 +8,7 @@ The Omarchy bar clock, with your Google Calendar in its calendar popup.
 - **The day's agenda beside the calendar**: all-day and scheduled events with start time, duration, location or Meet, guest count and organizer. Click any day to see its events.
 - **Now / up next**: today's current or next event, highlighted at the top of the agenda.
 - **One-click Meet**: a small camera icon joins the call. Click an event to open it in Google Calendar.
-- **Alerts before events start**: native Omarchy notifications at the event's own Google reminders (10 minutes before by default), with a **Join** action.
+- **Alerts before events start**: native Omarchy notifications at the event's own Google reminders (10 minutes before by default), with a **Join** action. They stay on screen until you close them, so one that arrives while you are away is still there when you come back. (Omarchy holds back notifications while a window is fullscreen; those go to the notification history.)
 - Everything else is the Omarchy clock as you know it: same look, formats, keyboard shortcuts, year and life progress, and theme. It follows the Omarchy language (English and Portuguese included).
 
 ## Install

@@ -46,6 +46,7 @@ BarWidget {
   // calendar where it is.
   function resync() {
     clock.resync()
+    runSync()
     if (panelLoader.item && panelLoader.item.resync) panelLoader.item.resync()
   }
 
@@ -142,13 +143,23 @@ BarWidget {
     command: root.alertsEnabled ? [root.syncScript] : [root.syncScript, "--no-alerts"]
   }
 
-  Timer {
-    interval: 60000
-    running: true
-    repeat: true
-    triggeredOnStart: true
-    onTriggered: if (!syncProcess.running) syncProcess.running = true
+  // Reminders are due on whole minutes (an event's start minus whole minutes),
+  // so the run is armed for just past each minute's turn rather than every 60 s
+  // from whenever the bar loaded, which could leave an alert up to a minute late.
+  function runSync() {
+    if (!syncProcess.running) syncProcess.running = true
+    syncTimer.interval = 60000 - (Date.now() % 60000) + 500
+    syncTimer.restart()
   }
+
+  Timer {
+    id: syncTimer
+    interval: 60000
+    repeat: false
+    onTriggered: root.runSync()
+  }
+
+  Component.onCompleted: runSync()
 
   WallClock {
     id: clock

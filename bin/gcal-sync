@@ -370,8 +370,11 @@ def send_alerts(data):
             if ev.get("location"):
                 body += " · " + ev["location"]
             title = ev.get("title") or s["unnamed"]
+            # --sticky: a meeting reminder stays on screen until it is clicked or
+            # closed. A normal toast expires after a few seconds, so one that
+            # arrives while you look elsewhere is missed.
             argv = ["omarchy-notification-send", "--app-name", "Google Calendar", "-g", "\U000f00ed",
-                    "-u", "normal", title, escape_markup(body)]
+                    "-u", "normal", "--sticky", title, escape_markup(body)]
             if ev.get("meet") and MEET_URL.match(ev["meet"]):
                 argv += ["--action", s["join"], "xdg-open", ev["meet"]]
             try:
@@ -405,12 +408,17 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return  # another run is already syncing
+    alerts = "--no-alerts" not in args
     cache = read_json(CACHE_FILE, {})
+    # Alerts that are due go out before a sync, which can take seconds on a slow
+    # network; the cache is at most five minutes old. They are checked again after.
+    if alerts and cache.get("version") == 1:
+        send_alerts(cache)
     last = max(cache.get("updated", 0), cache.get("failed", 0)) / 1000
     if "--force" in args or time.time() - last >= SYNC_EVERY - 5 or cache.get("version") != 1:
         cache = sync()
-    if "--no-alerts" not in args:
-        send_alerts(cache)
+        if alerts:
+            send_alerts(cache)
 
 
 if __name__ == "__main__":
