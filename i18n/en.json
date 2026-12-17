@@ -1,0 +1,42 @@
+{
+  "events.allDay": "All day",
+  "events.allDaySection": "All day",
+  "events.scheduled": "Scheduled",
+  "events.none": "Nothing on this day",
+  "events.freeDay": "Free day",
+  "events.untitled": "(no title)",
+  "events.today": "Today · %1",
+  "events.tomorrow": "Tomorrow · %1",
+  "events.happeningNow": "Happening now · %1 left",
+  "events.upNext": "Up next · in %1",
+  "events.join": "Join %1",
+  "events.openDay": "Open in Google Calendar",
+  "events.organizer": "by %1",
+  "events.minutes": "%1 min",
+  "events.hours": "%1 h",
+  "events.hoursMinutes": "%1 h %2 min",
+  "events.days": {
+    "one": "%1 day",
+    "other": "%1 days"
+  },
+  "events.guests": {
+    "one": "%1 guest",
+    "other": "%1 guests"
+  },
+  "events.countTimed": {
+    "one": "%1 event",
+    "other": "%1 events"
+  },
+  "events.countAllDay": {
+    "one": "%1 all day",
+    "other": "%1 all day"
+  },
+  "events.updated": "Synced %1",
+  "events.waiting": "Syncing Google Calendar…",
+  "events.offline": "Couldn't reach Google Calendar",
+  "connect.title": "Connect your Google Calendar",
+  "connect.expiredTitle": "Your Google sign-in expired",
+  "connect.body": "Sign in with your Google account in GNOME Online Accounts. Your events show up here a moment later.",
+  "connect.button": "Connect Google account",
+  "connect.signInAgain": "Sign in again"
+}

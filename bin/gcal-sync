@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Google Calendar sync and alerts for the io.github.rlimapro.gcal-clock Omarchy plugin.
+
+Reads the Google account linked in GNOME Online Accounts (no OAuth client of
+its own: the token comes from GOA), fetches events from the calendars that are
+shown in Google Calendar, and writes them to a cache the bar plugin reads:
+
+    ~/.cache/omarchy/gcal/events.json
+
+Then it sends an Omarchy notification for each reminder that is due, using the
+event's own popup reminders (or the calendar's defaults), falling back to
+DEFAULT_ALERT_MINUTES. Sent alerts are remembered in
+~/.local/state/omarchy/gcal/alerts.json so each one fires once.
+
+The bar widget runs it every minute (only one copy at a time: a lock file
+guards it). Usage:
+    gcal-sync            sync if the cache is older than SYNC_EVERY, then alert
+    gcal-sync --force    sync now, then alert
+    gcal-sync --no-alerts
+    gcal-sync --account  print the linked Google account (exit 1 if none)
+"""
+
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+SYNC_EVERY = 5 * 60            # seconds between Google fetches
+DEFAULT_ALERT_MINUTES = [10]   # when an event has no popup reminders
+LATE_GRACE = 15 * 60           # skip an alert whose moment passed longer ago than this
+MONTHS_BACK = 2
+MONTHS_AHEAD = 8
+MAX_EVENTS = 3000
+MAX_PAGES = 10
+HTTP_TIMEOUT = 15
+MAX_RESPONSE = 8 * 1024 * 1024
+
+HOME = os.path.expanduser("~")
+CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache")), "omarchy", "gcal")
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", os.path.join(HOME, ".local", "state")), "omarchy", "gcal")
+CACHE_FILE = os.path.join(CACHE_DIR, "events.json")
+ALERTS_FILE = os.path.join(STATE_DIR, "alerts.json")
+LOCK_FILE = os.path.join(STATE_DIR, "sync.lock")
+API = "https://www.googleapis.com/calendar/v3"
+
+# Some networks hand out IPv6 that never connects; urllib, unlike curl, does not
+# race the families, so it would sit on a dead IPv6 address. Try IPv4 first.
+_getaddrinfo = socket.getaddrinfo
+
+
+def _ipv4_first(*args, **kwargs):
+    return sorted(_getaddrinfo(*args, **kwargs), key=lambda ai: ai[0] != socket.AF_INET)
+
+
+socket.getaddrinfo = _ipv4_first
+
+STRINGS = {
+    "en": {"in": "in %d min", "now": "starting now", "unnamed": "(no title)", "join": "Join"},
+    "pt": {"in": "em %d min", "now": "começando agora", "unnamed": "(sem título)", "join": "Entrar"},
+}
+
+
+def log(msg):
+    print(msg, file=sys.stderr)
+
+
+def language():
+    try:
+        out = subprocess.run(["omarchy-language"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        out = ""
+    if not out:
+        out = os.environ.get("LANG", "en")
+    return "pt" if out.lower().startswith("pt") else "en"
+
+
+# ---- GNOME Online Accounts --------------------------------------------------
+
+class NoAccount(RuntimeError):
+    pass
+
+
+def goa_token():
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    objs = bus.call_sync(
+        "org.gnome.OnlineAccounts", "/org/gnome/OnlineAccounts",
+        "org.freedesktop.DBus.ObjectManager", "GetManagedObjects",
+        None, GLib.VariantType.new("(a{oa{sa{sv}}})"), Gio.DBusCallFlags.NONE, 10000, None,
+    ).unpack()[0]
+    for path, ifaces in objs.items():
+        acct = ifaces.get("org.gnome.OnlineAccounts.Account")
+        if not acct or acct.get("ProviderType") != "google":
+            continue
+        if acct.get("CalendarDisabled") or "org.gnome.OnlineAccounts.OAuth2Based" not in ifaces:
+            continue
+        token = bus.call_sync(
+            "org.gnome.OnlineAccounts", path, "org.gnome.OnlineAccounts.OAuth2Based",
+            "GetAccessToken", None, GLib.VariantType.new("(si)"), Gio.DBusCallFlags.NONE, 30000, None,
+        ).unpack()[0]
+        return token, acct.get("PresentationIdentity", "")
+    raise NoAccount("no Google account with calendar enabled in GNOME Online Accounts")
+
+
+# ---- Google Calendar API ----------------------------------------------------
+
+def api_get(token, path, params):
+    url = API + path + "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+        body = resp.read(MAX_RESPONSE + 1)
+    if len(body) > MAX_RESPONSE:
+        raise RuntimeError("response too large")
+    return json.loads(body)
+
+
+def clean(text, limit):
+    text = " ".join(str(text or "").split())
+    return text[:limit]
+
+
+def valid_color(value):
+    value = str(value or "")
+    if len(value) == 7 and value[0] == "#" and all(c in "0123456789abcdefABCDEF" for c in value[1:]):
+        return value.lower()
+    return ""
+
+
+def minutes_list(reminders):
+    out = []
+    for r in reminders or []:
+        if r.get("method") == "popup":
+            try:
+                m = int(r.get("minutes"))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= m <= 40320:
+                out.append(m)
+    return sorted(set(out))
+
+
+def month_shift(day, months):
+    m = day.month - 1 + months
+    return day.replace(year=day.year + m // 12, month=m % 12 + 1, day=1)
+
+
+def fetch(token):
+    cals = api_get(token, "/users/me/calendarList", {"minAccessRole": "freeBusyReader", "maxResults": 250})
+    today = dt.date.today()
+    start = dt.datetime.combine(month_shift(today, -MONTHS_BACK), dt.time()).astimezone()
+    end = dt.datetime.combine(month_shift(today, MONTHS_AHEAD + 1), dt.time()).astimezone()
+
+    calendars, events = [], []
+    for cal in cals.get("items", [])[:50]:
+        if cal.get("hidden") or not cal.get("selected", False):
+            continue
+        cal_id = str(cal.get("id", ""))
+        color = valid_color(cal.get("backgroundColor"))
+        defaults = minutes_list(cal.get("defaultReminders"))
+        calendars.append({"name": clean(cal.get("summaryOverride") or cal.get("summary"), 120), "color": color})
+
+        params = {
+            "singleEvents": "true", "orderBy": "startTime", "maxResults": 2500,
+            "timeMin": start.isoformat(), "timeMax": end.isoformat(),
+            "fields": "nextPageToken,items(id,status,summary,location,start,end,reminders,eventType,htmlLink,hangoutLink,"
+                      "conferenceData(entryPoints(entryPointType,uri),conferenceSolution(name)),"
+                      "organizer(displayName,email,self),attendees(self,responseStatus))",
+        }
+        for _ in range(MAX_PAGES):
+            page = api_get(token, "/calendars/" + urllib.parse.quote(cal_id, safe="") + "/events", params)
+            for ev in page.get("items", []):
+                parsed = parse_event(ev, cal, color, defaults)
+                if parsed:
+                    events.append(parsed)
+            if not page.get("nextPageToken") or len(events) >= MAX_EVENTS:
+                break
+            params["pageToken"] = page["nextPageToken"]
+        if len(events) >= MAX_EVENTS:
+            break
+    return calendars, events[:MAX_EVENTS]
+
+
+MEET_URL = re.compile(r"^https://[a-z0-9.-]+\.[a-z]{2,}/[A-Za-z0-9._~/?=&%+:-]*$")
+EVENT_URL = re.compile(r"^https://(www\.)?google\.com/calendar/event\?[A-Za-z0-9._~=&%+-]+$")
+
+
+def safe_url(value, pattern):
+    value = str(value or "")
+    return value if len(value) <= 400 and pattern.match(value) else ""
+
+
+def conference(ev):
+    """The video link to join: Meet's hangoutLink, else the conference's video entry point."""
+    conf = ev.get("conferenceData") or {}
+    name = clean((conf.get("conferenceSolution") or {}).get("name"), 60)
+    url = safe_url(ev.get("hangoutLink"), MEET_URL)
+    if not url:
+        for point in conf.get("entryPoints") or []:
+            if point.get("entryPointType") == "video":
+                url = safe_url(point.get("uri"), MEET_URL)
+                if url:
+                    break
+    if url and not name:
+        name = "Google Meet" if url.startswith("https://meet.google.com/") else ""
+    return url, name if url else ""
+
+
+def parse_event(ev, cal, color, defaults):
+    if ev.get("status") == "cancelled":
+        return None
+    for att in ev.get("attendees") or []:
+        if att.get("self") and att.get("responseStatus") == "declined":
+            return None
+    s, e = ev.get("start") or {}, ev.get("end") or {}
+    out = {
+        "id": clean(ev.get("id"), 200),
+        "title": clean(ev.get("summary"), 200),
+        "location": clean(ev.get("location"), 200),
+        "calendar": clean(cal.get("summaryOverride") or cal.get("summary"), 120),
+        "color": color,
+        "link": safe_url(ev.get("htmlLink"), EVENT_URL),
+        "attendees": len(ev.get("attendees") or []),
+    }
+    out["meet"], out["meetName"] = conference(ev)
+    org = ev.get("organizer") or {}
+    out["organizer"] = "" if org.get("self") else clean(org.get("displayName") or org.get("email"), 120)
+    try:
+        if "date" in s:
+            sd = dt.date.fromisoformat(s["date"])
+            ed = dt.date.fromisoformat(e.get("date", s["date"]))
+            if ed <= sd:
+                ed = sd + dt.timedelta(days=1)
+            out.update(allDay=True, startDay=sd.isoformat(), endDay=ed.isoformat(),
+                       start=int(time.mktime(sd.timetuple()) * 1000), end=int(time.mktime(ed.timetuple()) * 1000),
+                       alerts=[])
+        else:
+            sdt = dt.datetime.fromisoformat(s["dateTime"]).astimezone()
+            edt = dt.datetime.fromisoformat(e.get("dateTime", s["dateTime"])).astimezone()
+            if edt < sdt:
+                edt = sdt
+            rem = ev.get("reminders") or {}
+            alerts = defaults if rem.get("useDefault", True) else minutes_list(rem.get("overrides"))
+            if rem.get("useDefault", True) and not alerts:
+                alerts = list(DEFAULT_ALERT_MINUTES)
+            out.update(allDay=False, start=int(sdt.timestamp() * 1000), end=int(edt.timestamp() * 1000),
+                       startDay=sdt.date().isoformat(), endDay=edt.date().isoformat(), alerts=alerts)
+    except (KeyError, ValueError, TypeError):
+        return None
+    return out
+
+
+def day_index(events):
+    """Map yyyy-MM-dd (local) -> indices of the events touching that day."""
+    days = {}
+    for i, ev in enumerate(events):
+        d = dt.date.fromisoformat(ev["startDay"])
+        last = dt.date.fromisoformat(ev["endDay"])
+        if ev["allDay"]:
+            last -= dt.timedelta(days=1)       # all-day end is exclusive
+        elif ev["end"] > ev["start"] and dt.datetime.fromtimestamp(ev["end"] / 1000).time() == dt.time(0):
+            last -= dt.timedelta(days=1)       # ends exactly at midnight
+        last = max(last, d)
+        for _ in range(62):
+            days.setdefault(d.isoformat(), []).append(i)
+            if d >= last:
+                break
+            d += dt.timedelta(days=1)
+    return days
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def read_json(path, fallback):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return fallback
+
+
+def error_code(exc):
+    """What the panel should say: link an account, sign in again, or wait for the network."""
+    if isinstance(exc, NoAccount):
+        return "no-account"
+    if isinstance(exc, GLib.Error):
+        # GOA itself is missing, or its token refresh was refused.
+        return "no-account" if "ServiceUnknown" in str(exc) or "NotFound" in str(exc) else "auth"
+    if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403):
+        return "auth"
+    return "network"
+
+
+def sync():
+    previous = read_json(CACHE_FILE, {})
+    try:
+        token, account = goa_token()
+        calendars, events = fetch(token)
+        events.sort(key=lambda ev: (ev["start"], not ev["allDay"]))
+        data = {"version": 1, "updated": int(time.time() * 1000), "account": account, "error": "", "errorCode": "",
+                "calendars": calendars, "events": events, "days": day_index(events)}
+    except (urllib.error.URLError, OSError, RuntimeError, GLib.Error, ValueError) as exc:
+        log("gcal-sync: %s" % exc)
+        data = dict(previous) if previous.get("version") == 1 else {"version": 1, "events": [], "days": {}, "calendars": []}
+        data["error"] = clean(exc, 200)
+        data["errorCode"] = error_code(exc)
+        data["failed"] = int(time.time() * 1000)
+    write_json(CACHE_FILE, data)
+    return data
+
+
+# ---- Alerts -------------------------------------------------------------------
+
+def escape_markup(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def send_alerts(data):
+    now = time.time()
+    sent = read_json(ALERTS_FILE, {})
+    if not isinstance(sent, dict):
+        sent = {}
+    s = STRINGS[language()]
+    changed = False
+    for ev in data.get("events", []):
+        if ev.get("allDay"):
+            continue
+        start = ev["start"] / 1000
+        if start < now - 60 or start > now + 40320 * 60:
+            continue
+        for minutes in ev.get("alerts", []):
+            due = start - minutes * 60
+            key = "%s|%d|%d" % (ev["id"], ev["start"], minutes)
+            if key in sent or now < due or now - due > LATE_GRACE:
+                continue
+            left = max(0, round((start - now) / 60))
+            when = dt.datetime.fromtimestamp(start).strftime("%H:%M")
+            body = (s["in"] % left if left > 0 else s["now"]) + " · " + when
+            if ev.get("location"):
+                body += " · " + ev["location"]
+            title = ev.get("title") or s["unnamed"]
+            argv = ["omarchy-notification-send", "--app-name", "Google Calendar", "-g", "\U000f00ed",
+                    "-u", "normal", title, escape_markup(body)]
+            if ev.get("meet") and MEET_URL.match(ev["meet"]):
+                argv += ["--action", s["join"], "xdg-open", ev["meet"]]
+            try:
+                subprocess.run(argv, timeout=10, check=False)
+            except (OSError, subprocess.SubprocessError) as exc:
+                log("gcal-sync: notify failed: %s" % exc)
+                continue
+            sent[key] = int(now)
+            changed = True
+    # Forget alerts for events that are long over.
+    for key in [k for k, v in sent.items() if not isinstance(v, int) or v < now - 3 * 86400]:
+        del sent[key]
+        changed = True
+    if changed:
+        write_json(ALERTS_FILE, sent)
+
+
+def main():
+    args = sys.argv[1:]
+    if "--account" in args:
+        # For setup: print the linked Google account, or fail if there is none.
+        try:
+            print(goa_token()[1])
+        except (NoAccount, GLib.Error) as exc:
+            log("gcal-sync: %s" % exc)
+            sys.exit(1)
+        return
+    os.makedirs(STATE_DIR, exist_ok=True)
+    lock = open(LOCK_FILE, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return  # another run is already syncing
+    cache = read_json(CACHE_FILE, {})
+    last = max(cache.get("updated", 0), cache.get("failed", 0)) / 1000
+    if "--force" in args or time.time() - last >= SYNC_EVERY - 5 or cache.get("version") != 1:
+        cache = sync()
+    if "--no-alerts" not in args:
+        send_alerts(cache)
+
+
+if __name__ == "__main__":
+    main()

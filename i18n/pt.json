@@ -1,0 +1,42 @@
+{
+  "events.allDay": "Dia inteiro",
+  "events.allDaySection": "Dia inteiro",
+  "events.scheduled": "Agendados",
+  "events.none": "Nada neste dia",
+  "events.freeDay": "Dia livre",
+  "events.untitled": "(sem título)",
+  "events.today": "Hoje · %1",
+  "events.tomorrow": "Amanhã · %1",
+  "events.happeningNow": "Acontecendo agora · faltam %1",
+  "events.upNext": "A seguir · em %1",
+  "events.join": "Entrar no %1",
+  "events.openDay": "Abrir no Google Agenda",
+  "events.organizer": "por %1",
+  "events.minutes": "%1 min",
+  "events.hours": "%1 h",
+  "events.hoursMinutes": "%1 h %2 min",
+  "events.days": {
+    "one": "%1 dia",
+    "other": "%1 dias"
+  },
+  "events.guests": {
+    "one": "%1 convidado",
+    "other": "%1 convidados"
+  },
+  "events.countTimed": {
+    "one": "%1 evento",
+    "other": "%1 eventos"
+  },
+  "events.countAllDay": {
+    "one": "%1 de dia inteiro",
+    "other": "%1 de dia inteiro"
+  },
+  "events.updated": "Sincronizado às %1",
+  "events.waiting": "Sincronizando o Google Agenda…",
+  "events.offline": "Sem conexão com o Google Agenda",
+  "connect.title": "Conecte seu Google Agenda",
+  "connect.expiredTitle": "Seu login do Google expirou",
+  "connect.body": "Entre com sua conta Google no GNOME Online Accounts. Seus eventos aparecem aqui logo em seguida.",
+  "connect.button": "Conectar conta Google",
+  "connect.signInAgain": "Entrar novamente"
+}

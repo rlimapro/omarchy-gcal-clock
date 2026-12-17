@@ -1,0 +1,173 @@
+#!/bin/bash
+# Guided setup for Google Calendar Clock (io.github.rlimapro.gcal-clock).
+#
+#   setup              install dependencies, link a Google account, first sync,
+#                      and put the clock on the bar in place of Omarchy's
+#   setup --uninstall  give the bar back to Omarchy's clock and delete the
+#                      plugin's cache; then run: omarchy plugin remove <id>
+#
+# Safe to run again at any time: every step checks before it changes anything.
+
+set -euo pipefail
+
+ID="io.github.rlimapro.gcal-clock"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SYNC="$DIR/bin/gcal-sync"
+DEPS=(gnome-online-accounts gnome-online-accounts-gtk python-gobject)
+CLOCK_KEYS=(format formatAlt verticalFormat verticalFormatAlt birthYear lifeExpectancy weekStartDay)
+
+# ---- Language: Portuguese when Omarchy is set to it, English otherwise.
+lang=$(omarchy-language 2>/dev/null || echo "${LANG:-en}")
+if [[ ${lang,,} == pt* ]]; then
+  T_TITLE="Google Calendar Clock · configuração"
+  T_DEPS="Instalando dependências: %s (pede sua senha)"
+  T_DEPS_OK="Dependências já instaladas"
+  T_LINKED="Conta Google conectada: %s"
+  T_LINK="Agora conecte sua conta Google."
+  T_LINK_HOW="Na janela que vai abrir: clique em Google, entre com sua conta e deixe Calendário ligado."
+  T_LINK_GO="Abrir a janela de contas?"
+  T_WAIT="Esperando você entrar na conta Google…"
+  T_NO_LINK="Nenhuma conta Google apareceu. Rode o setup de novo quando quiser:"
+  T_SYNC="Buscando seus eventos…"
+  T_SYNC_OK="%s eventos sincronizados"
+  T_SYNC_FAIL="Não consegui buscar os eventos agora (%s). O relógio tenta de novo sozinho a cada 5 minutos."
+  T_SWAP="Trocar o relógio do Omarchy pelo Google Calendar Clock na barra? (seu formato de hora é mantido)"
+  T_SWAPPED="Pronto: o relógio da barra agora mostra seu Google Calendar"
+  T_ENABLE="Colocar o Google Calendar Clock na barra?"
+  T_ON_BAR="O Google Calendar Clock já está na barra"
+  T_DONE="Tudo pronto! Clique no relógio da barra para ver sua agenda."
+  T_UNINSTALL="Devolvendo a barra ao relógio do Omarchy…"
+  T_UNINSTALLED="Feito. Para apagar o plugin, rode: omarchy plugin remove $ID"
+  T_NEED_OMARCHY="Este plugin precisa do Omarchy (comando omarchy não encontrado)."
+else
+  T_TITLE="Google Calendar Clock · setup"
+  T_DEPS="Installing dependencies: %s (asks for your password)"
+  T_DEPS_OK="Dependencies already installed"
+  T_LINKED="Google account linked: %s"
+  T_LINK="Now link your Google account."
+  T_LINK_HOW="In the window that opens: click Google, sign in, and leave Calendar switched on."
+  T_LINK_GO="Open the accounts window?"
+  T_WAIT="Waiting for you to sign in to Google…"
+  T_NO_LINK="No Google account showed up. Run the setup again whenever you like:"
+  T_SYNC="Fetching your events…"
+  T_SYNC_OK="%s events synced"
+  T_SYNC_FAIL="Couldn't fetch events right now (%s). The clock retries on its own every 5 minutes."
+  T_SWAP="Replace Omarchy's clock on the bar with Google Calendar Clock? (your time format is kept)"
+  T_SWAPPED="Done: the bar's clock now shows your Google Calendar"
+  T_ENABLE="Put Google Calendar Clock on the bar?"
+  T_ON_BAR="Google Calendar Clock is already on the bar"
+  T_DONE="All set! Click the clock on the bar to see your agenda."
+  T_UNINSTALL="Giving the bar back to Omarchy's clock…"
+  T_UNINSTALLED="Done. To delete the plugin, run: omarchy plugin remove $ID"
+  T_NEED_OMARCHY="This plugin needs Omarchy (the omarchy command was not found)."
+fi
+
+say()  { gum style --foreground 2 "✓ $(printf "$@")"; }
+info() { gum style --faint "  $(printf "$@")"; }
+warn() { gum style --foreground 3 "! $(printf "$@")"; }
+ask()  { gum confirm "$1" </dev/tty; }
+
+command -v omarchy >/dev/null || { echo "$T_NEED_OMARCHY" >&2; exit 1; }
+
+# The widget is on the bar when the layout has an entry for it.
+# Copy the clock's own settings (format, birth year…) from one widget to the
+# other. Numbers stay numbers.
+copy_clock_settings() {
+  local from=$1 to=$2 key value
+  for key in "${CLOCK_KEYS[@]}"; do
+    value=$(omarchy bar get "$from" "$key" 2>/dev/null || true)
+    [[ -n $value ]] || continue
+    if [[ $value =~ ^[0-9]+$ ]]; then
+      omarchy bar set "$to" "$key" "$value" --json >/dev/null || true
+    else
+      omarchy bar set "$to" "$key" "$value" >/dev/null || true
+    fi
+  done
+}
+
+on_bar() { omarchy plugin list --json | jq -e --arg id "$1" 'any(.[]; .id == $id and .enabled == true)' >/dev/null; }
+
+uninstall() {
+  echo "$T_UNINSTALL"
+  if on_bar "$ID"; then
+    on_bar omarchy.clock || omarchy plugin enable omarchy.clock --before "$ID" >/dev/null
+    copy_clock_settings "$ID" omarchy.clock
+    omarchy plugin disable "$ID" >/dev/null
+  fi
+  rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/gcal" "${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/gcal"
+  say "$T_UNINSTALLED"
+}
+
+[[ ${1:-} == --uninstall ]] && { uninstall; exit 0; }
+
+gum style --bold --border rounded --padding "0 2" --margin "1 0" "$T_TITLE"
+
+# ---- 1. Dependencies: GNOME Online Accounts (the Google sign-in) and the
+#         Python bindings the sync script talks to it with.
+missing=()
+for pkg in "${DEPS[@]}"; do pacman -Qq "$pkg" &>/dev/null || missing+=("$pkg"); done
+if (( ${#missing[@]} )); then
+  printf "$T_DEPS\n" "${missing[*]}"
+  sudo pacman -S --needed --noconfirm "${missing[@]}" </dev/tty
+  # The accounts daemon starts on demand; a fresh install needs a nudge.
+  systemctl --user daemon-reload 2>/dev/null || true
+fi
+say "$T_DEPS_OK"
+
+# ---- 2. Google account, through the same signed-in app GNOME uses: no
+#         Google Cloud project of your own, so school and work accounts
+#         that block unverified apps still work.
+if account=$("$SYNC" --account 2>/dev/null); then
+  say "$T_LINKED" "$account"
+else
+  echo
+  echo "$T_LINK"
+  info "$T_LINK_HOW"
+  echo
+  if ask "$T_LINK_GO"; then
+    setsid -f gnome-online-accounts-gtk >/dev/null 2>&1 || true
+    # Poll for up to ten minutes; the window can stay open afterwards.
+    if gum spin --title "$T_WAIT" -- bash -c '
+        for _ in $(seq 300); do "$0" --account >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1' "$SYNC"; then
+      say "$T_LINKED" "$("$SYNC" --account 2>/dev/null)"
+    else
+      warn "$T_NO_LINK"; info "$DIR/setup"; exit 1
+    fi
+  else
+    warn "$T_NO_LINK"; info "$DIR/setup"; exit 1
+  fi
+fi
+
+# ---- 3. First sync, so the calendar is full the first time it opens.
+gum spin --title "$T_SYNC" -- "$SYNC" --force --no-alerts || true
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/gcal/events.json"
+error=$(jq -r '.error // ""' "$cache" 2>/dev/null || echo "?")
+if [[ -z $error ]]; then
+  say "$T_SYNC_OK" "$(jq '.events | length' "$cache")"
+else
+  warn "$T_SYNC_FAIL" "$error"
+fi
+
+# ---- 4. The bar: take the place of Omarchy's clock, keeping its format.
+if on_bar "$ID"; then
+  if on_bar omarchy.clock && ask "$T_SWAP"; then
+    copy_clock_settings omarchy.clock "$ID"
+    omarchy plugin disable omarchy.clock >/dev/null
+    say "$T_SWAPPED"
+  else
+    say "$T_ON_BAR"
+  fi
+elif on_bar omarchy.clock; then
+  if ask "$T_SWAP"; then
+    omarchy plugin enable "$ID" --before omarchy.clock >/dev/null
+    copy_clock_settings omarchy.clock "$ID"
+    omarchy plugin disable omarchy.clock >/dev/null
+    say "$T_SWAPPED"
+  fi
+elif ask "$T_ENABLE"; then
+  omarchy plugin enable "$ID" --section center >/dev/null
+  say "$T_SWAPPED"
+fi
+
+echo
+gum style --bold --foreground 2 "$T_DONE"

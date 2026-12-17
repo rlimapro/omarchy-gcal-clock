@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.rlimapro.gcal-clock",
+  "name": "Google Calendar Clock",
+  "version": "1.0.0",
+  "author": "rlimapro",
+  "description": "The Omarchy clock with your Google Calendar: event dots on the month, the day's agenda beside it with one-click Meet links, and alerts before events start. Signs in through GNOME Online Accounts.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Google Calendar Clock",
+    "description": "Date/time label whose calendar popup shows your Google Calendar events and alerts you before they start",
+    "category": "Time",
+    "allowMultiple": false,
+    "defaultSection": "center",
+    "defaults": {
+      "notifications": true
+    },
+    "schema": [
+      {
+        "key": "notifications",
+        "type": "boolean",
+        "label": "Alert me before events start",
+        "defaultValue": true
+      }
+    ]
+  },
+  "license": "MIT"
+}
